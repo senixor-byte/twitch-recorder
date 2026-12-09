@@ -1,0 +1,20 @@
+* { box-sizing: border-box; }
+body { margin: 0; height: 100vh; display: grid; grid-template-rows: 80px 1fr 101px; background: #11131a; color: #eeeefa; font: 14px "Segoe UI", sans-serif; }
+header, footer { padding: 16px; }
+header, form, .actions { display: flex; align-items: center; gap: 12px; }
+.brand { font-weight: 750; font-size: 19px; white-space: nowrap; }
+form { flex: 1; }
+input, button { height: 40px; border: 1px solid #3b3d51; border-radius: 9px; color: #eeeefa; background: #202334; font: inherit; padding: 0 12px; }
+input { flex: 1; min-width: 130px; }
+button { cursor: pointer; white-space: nowrap; font-weight: 650; }
+button:hover:not(:disabled) { background: #343755; }
+button:disabled { opacity: .48; cursor: default; }
+main { margin: 0 16px; border-radius: 12px; background: #191c27; display: grid; place-items: center; color: #a4a6b8; }
+#record { background: #7144ce; border-color: #9c76ef; min-width: 92px; }
+#record[data-active="true"] { background: #9b2841; border-color: #d65b72; }
+#timer { font-variant-numeric: tabular-nums; color: #e4d7ff; }
+#status { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.recording-settings { display: flex; align-items: center; gap: 12px; margin-top: 9px; color: #a4a6b8; }
+.recording-settings label { display: flex; align-items: center; gap: 5px; white-space: nowrap; }
+#light-recording { margin: 0; padding: 0; flex: none; min-width: 0; width: 15px; height: 15px; accent-color: #9c76ef; }
+#path { margin: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

@@ -1,0 +1,34 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'self'">
+<title>Twitch Recorder</title>
+<link rel="stylesheet" href="style.css">
+<script src="renderer.js" defer></script>
+</head>
+<body>
+<header>
+  <span class="brand">Twitch Recorder</span>
+  <form id="channel-form">
+    <input id="channel" type="text" aria-label="Канал Twitch" placeholder="Ник или ссылка на Twitch" required>
+    <button id="open" type="submit">Открыть</button>
+  </form>
+</header>
+<main><p>Открой канал Twitch</p></main>
+<footer>
+  <div class="actions">
+    <button id="record" disabled>Запись</button>
+    <time id="timer">00:00:00</time>
+    <span id="status" role="status">Ждём канал</span>
+    <button id="folder">Папка</button>
+    <button id="reveal">Открыть папку</button>
+  </div>
+  <div class="recording-settings">
+    <label><input id="light-recording" type="checkbox" checked> До 720p · 30 кадр/с</label>
+    <p id="path"></p>
+  </div>
+</footer>
+</body>
+</html>

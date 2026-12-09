@@ -1,0 +1,15 @@
+{
+  "name": "twitch-recorder",
+  "version": "1.0.3",
+  "main": "main.js",
+  "scripts": {
+    "start": "electron .",
+    "build:win": "electron-builder --win --x64 --dir"
+  },
+  "private": true,
+  "devDependencies": {
+    "electron": "45.7.0",
+    "electron-builder": "26.18.0"
+  },
+  "description": "Local Twitch stream recorder for Windows"
+}

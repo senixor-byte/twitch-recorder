@@ -1,0 +1,18 @@
+appId: local.twitch.recorder
+productName: Twitch Recorder
+asar: true
+compression: store
+electronVersion: 45.7.0
+directories:
+  output: release
+files:
+  - main.js
+  - preload.js
+  - channel.js
+  - player.js
+  - renderer.js
+  - index.html
+  - style.css
+win:
+  target: dir
+  signAndEditExecutable: false
