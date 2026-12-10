@@ -28,11 +28,12 @@ jobs:
           $process = Start-Process -FilePath $setup -ArgumentList '/S' -Wait -PassThru
           if ($process.ExitCode -ne 0) { throw "Installer exit code: $($process.ExitCode)" }
           $entry = Get-ItemProperty 'HKCU:/Software/Microsoft/Windows/CurrentVersion/Uninstall/*' |
-            Where-Object DisplayName -eq 'Twitch Recorder' | Select-Object -First 1
-          if (!$entry.InstallLocation) { throw 'Missing per-user installation' }
-          $resources = Join-Path $entry.InstallLocation 'resources'
+            Where-Object DisplayName -like 'Twitch Recorder *' | Select-Object -First 1
+          if (!$entry.DisplayIcon) { throw 'Missing per-user installation' }
+          $installLocation = Split-Path -Parent (($entry.DisplayIcon -replace ',0$', '').Trim('"'))
+          $resources = Join-Path $installLocation 'resources'
           foreach ($file in 'Twitch Recorder.exe', 'resources/app.asar', 'resources/ffmpeg.exe', 'resources/streamlink/runtime/Python/python.exe') {
-            if (!(Test-Path -LiteralPath (Join-Path $entry.InstallLocation $file))) { throw "Missing $file" }
+            if (!(Test-Path -LiteralPath (Join-Path $installLocation $file))) { throw "Missing $file" }
           }
           & (Join-Path $resources 'ffmpeg.exe') -version
           if ($LASTEXITCODE -ne 0) { throw 'Bundled FFmpeg failed to run' }

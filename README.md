@@ -4,22 +4,23 @@
 
 ## Установка
 
-Скачай [установщик для Windows x64](https://github.com/senixor-byte/twitch-recorder/releases/download/v1.0.8/Twitch-Recorder-Setup-x64.exe) или вставь весь блок в PowerShell. Установка идёт для текущего пользователя.
+Скачай [установщик для Windows x64](https://github.com/senixor-byte/twitch-recorder/releases/download/v1.0.9/Twitch-Recorder-Setup-x64.exe) или вставь весь блок в PowerShell. Установка идёт для текущего пользователя.
 
 ~~~powershell
-$release = 'https://github.com/senixor-byte/twitch-recorder/releases/download/v1.0.8'
+$release = 'https://github.com/senixor-byte/twitch-recorder/releases/download/v1.0.9'
 $name = 'Twitch-Recorder-Setup-x64.exe'
 $setup = Join-Path ([IO.Path]::GetTempPath()) ([guid]::NewGuid().ToString() + '.exe')
 try {
     Invoke-WebRequest -UseBasicParsing "$release/$name" -OutFile $setup -ErrorAction Stop
-    $sha256 = (Invoke-WebRequest -UseBasicParsing "$release/$name.sha256" -ErrorAction Stop).Content.Trim()
+    Invoke-WebRequest -UseBasicParsing "$release/$name.sha256" -OutFile "$setup.sha256" -ErrorAction Stop
+    $sha256 = (Get-Content -LiteralPath "$setup.sha256" -Raw).Trim()
     if ((Get-FileHash -LiteralPath $setup -Algorithm SHA256).Hash -ne $sha256) {
         throw 'SHA-256 не совпадает. Установка отменена.'
     }
     $process = Start-Process -FilePath $setup -ArgumentList '/S' -Wait -PassThru -ErrorAction Stop
     if ($process.ExitCode -ne 0) { throw "Ошибка установки: $($process.ExitCode)" }
 } finally {
-    Remove-Item -LiteralPath $setup -Force -ErrorAction SilentlyContinue
+    Remove-Item -LiteralPath $setup, "$setup.sha256" -Force -ErrorAction SilentlyContinue
 }
 ~~~
 
