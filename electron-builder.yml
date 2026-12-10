@@ -1,7 +1,7 @@
 appId: local.twitch.recorder
 productName: Twitch Recorder
 asar: true
-compression: store
+compression: normal
 electronVersion: 45.7.0
 directories:
   output: release
@@ -11,8 +11,25 @@ files:
   - channel.js
   - player.js
   - renderer.js
+  - recording.js
   - index.html
   - style.css
+extraResources:
+  - from: ffmpeg.exe
+    to: ffmpeg.exe
+  - from: ffmpeg-notices
+    to: ffmpeg-notices
+  - from: streamlink/runtime
+    to: streamlink/runtime
+    filter:
+      - Python/**/*
+      - pkgs/**/*
+      - LICENSE.txt
 win:
-  target: dir
+  target: nsis
   signAndEditExecutable: false
+nsis:
+  artifactName: Twitch-Recorder-Setup-x64.exe
+  oneClick: true
+  perMachine: false
+  runAfterFinish: false

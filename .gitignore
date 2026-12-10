@@ -8,3 +8,5 @@ release/
 profile/
 test-profile/
 test-output/
+streamlink/runtime/
+ffmpeg-notices/

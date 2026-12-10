@@ -1,22 +1,20 @@
 const { app, BrowserWindow, WebContentsView, ipcMain, shell, dialog, powerSaveBlocker } = require('electron');
-const { spawn } = require('node:child_process');
-const { existsSync } = require('node:fs');
 const fs = require('node:fs/promises');
-const { constants, setPriority } = require('node:os');
 const path = require('node:path');
 const { pathToFileURL } = require('node:url');
 const { parseChannel } = require('./channel');
-const { servePlayer } = require('./player');
+const { servePlayer, findRecordingStream } = require('./player');
+const { startRecording } = require('./recording');
 
 const selfTest = process.argv.includes('--self-test');
-const defaultFolder = path.join(app.getPath('videos'), 'Twitch Recorder');
-const stateFolder = path.join(app.getPath('appData'), 'Twitch Recorder', selfTest ? 'test-profile' : 'profile');
-const ffmpeg = [
-  process.resourcesPath,
-  __dirname,
-  process.env.LOCALAPPDATA && path.join(process.env.LOCALAPPDATA, 'Microsoft', 'WinGet', 'Links'),
-  process.env.ProgramFiles && path.join(process.env.ProgramFiles, 'WinGet', 'Links')
-].filter(Boolean).map((folder) => path.join(folder, 'ffmpeg.exe')).find(existsSync) || 'ffmpeg.exe';
+const defaultFolder = path.join(app.getPath('videos'), 'Записи Twitch');
+const stateFolder = selfTest ? path.join(__dirname, 'test-profile') : app.getPath('userData');
+const ffmpeg = app.isPackaged
+  ? path.join(process.resourcesPath, 'ffmpeg.exe')
+  : path.join(__dirname, 'ffmpeg.exe');
+const streamlink = path.join(app.isPackaged ? process.resourcesPath : __dirname,
+  'streamlink', 'runtime', 'Python', 'python.exe');
+const streamlinkEntry = "import os, pathlib, runpy, sys; sys.path.insert(0, str(pathlib.Path(sys.executable).parents[1] / 'pkgs')); url = os.environ.pop('TWITCH_RECORDER_PLAYLIST', None); sys.argv.insert(-1, 'hls://' + url) if url else None; runpy.run_module('streamlink', run_name='__main__')";
 const controlFile = path.join(__dirname, 'index.html');
 const playerFixture = pathToFileURL(path.join(__dirname, 'fixture.html')).href;
 app.setPath('userData', stateFolder);
@@ -25,13 +23,16 @@ app.setPath('sessionData', path.join(stateFolder, 'session'));
 let win;
 let playerServer;
 let player;
+let playerPlaylist;
 let currentChannel;
 let playing = false;
 let playerTimer;
 let twitchState = null;
 let capture;
-let pendingCapture = false;
+let starting = false;
+let closeDialog = false;
 let closing = false;
+let testPreviewStart;
 let folder = defaultFolder;
 const message = (value) => {
   if (win && !win.isDestroyed()) win.webContents.send('status', value, playing);
@@ -51,7 +52,7 @@ function updatePlayback(state) {
   };
   if (notices[state]) {
     playing = state === 'playing';
-    message(notices[state]);
+    if (!capture) message(notices[state]);
   }
 }
 
@@ -72,6 +73,7 @@ function allowTwitch(url) {
 }
 
 async function consentToClose() {
+  closeDialog = true;
   const answer = await dialog.showMessageBox(win, {
     type: 'question',
     buttons: ['Продолжить запись', 'Сохранить и выйти'],
@@ -79,9 +81,11 @@ async function consentToClose() {
     cancelId: 0,
     message: 'Запись ещё идёт'
   });
-  if (answer.response === 1) {
+  closeDialog = false;
+  if (answer.response === 1 && !win.isDestroyed()) {
     closing = true;
-    win.webContents.send('stop');
+    if (capture) win.webContents.send('stop');
+    else win.close();
   }
 }
 
@@ -99,17 +103,22 @@ async function makeWindow() {
   layout();
   win.on('resize', layout);
   win.on('close', (event) => {
-    if (!capture) return;
+    if (!capture && !starting) return;
     event.preventDefault();
-    if (!closing) void consentToClose();
+    if (capture && !closing && !closeDialog) void consentToClose();
   });
   win.on('closed', () => { if (!player.webContents.isDestroyed()) player.webContents.close(); });
 
   player.webContents.session.setPermissionRequestHandler((_contents, _permission, callback) => callback(false));
+  player.webContents.session.webRequest.onCompleted({ urls: ['https://usher.ttvnw.net/*'] }, (details) => {
+    if (details.webContentsId !== player.webContents.id || details.statusCode !== 200) return;
+    const url = new URL(details.url);
+    if (/^\/api\/(?:v2\/)?channel\/hls\/[a-z0-9_]+\.m3u8$/.test(url.pathname)) playerPlaylist = url;
+  });
   player.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
   player.webContents.on('will-navigate', (event, url) => { if (!allowTwitch(url)) event.preventDefault(); });
   player.webContents.on('did-fail-load', (_event, code, _error, _url, isMain) => {
-    if (isMain && code !== -3) message('Не удалось открыть плеер Twitch. Проверь подключение.');
+    if (!capture && isMain && code !== -3) message('Не удалось открыть плеер Twitch. Проверь подключение.');
   });
   player.webContents.on('console-message', (details) => {
     if (details.frame !== player.webContents.mainFrame || details.sourceId !== playerServer?.base + '/bridge.js') return;
@@ -125,22 +134,14 @@ async function makeWindow() {
 
   win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
   win.webContents.on('will-navigate', (event) => event.preventDefault());
-  win.webContents.session.setDisplayMediaRequestHandler((request, offer) => {
-    const frame = player.webContents.mainFrame;
-    if (!pendingCapture || !request.userGesture || request.frame !== win.webContents.mainFrame || !frame) {
-      offer(null);
-      return;
-    }
-    pendingCapture = false;
-    offer({ video: frame, audio: frame, enableLocalEcho: false });
-  });
   await win.loadFile(controlFile);
   if (selfTest) {
     currentChannel = 'self-test';
     player.setVisible(true);
     await player.webContents.loadURL(playerFixture);
     await player.webContents.executeJavaScript('document.querySelector("video").play().then(() => true)', true);
-    await win.webContents.executeJavaScript('startSelfTest(' + process.argv.includes('--quick-test') + ')', true);
+    testPreviewStart = await player.webContents.executeJavaScript('performance.timeOrigin');
+    await win.webContents.executeJavaScript('void startSelfTest(' + process.argv.includes('--quick-test') + ')', true);
   }
 }
 
@@ -153,78 +154,95 @@ function handle(name, fn) {
   });
 }
 
-function convert(input, output) {
-  return new Promise((resolve, reject) => {
-    const child = spawn(ffmpeg, ['-nostdin', '-hide_banner', '-loglevel', 'error', '-threads', '2', '-i', input,
-      '-map', '0:v:0', '-map', '0:a:0', '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '20',
-      '-filter_threads', '2', '-threads:v', '2', '-vf', 'pad=ceil(iw/2)*2:ceil(ih/2)*2',
-      '-pix_fmt', 'yuv420p', '-c:a', 'aac', '-b:a', '160k',
-      '-movflags', '+faststart', output], { windowsHide: true });
-    child.once('spawn', () => {
-      try { setPriority(child.pid, constants.priority.PRIORITY_BELOW_NORMAL); } catch {}
-    });
-    let error = '';
-    child.stderr.on('data', (data) => { error = (error + data).slice(-2000); });
-    child.on('error', reject);
-    child.on('close', (code) => code === 0 ? resolve() : reject(new Error(error || String(code))));
-  });
-}
-
-async function prepare() {
-  if (capture || !currentChannel) throw new Error('Сначала открой эфир Twitch');
-  if (!playing && !selfTest) throw new Error('Эфир не воспроизводится. Канал может быть не в сети.');
-  await fs.mkdir(folder, { recursive: true });
-  const disk = await fs.statfs(folder);
-  if (disk.bavail * disk.bsize < 256 * 1024 * 1024) throw new Error('Для начала нужны 256 МБ свободного места');
-  pendingCapture = true;
-  return folder;
-}
-
-async function stop() {
-  pendingCapture = false;
-  const job = capture;
-  if (!job) return null;
-  let result;
-  try {
-    await job.file.close();
-    if (!job.bytes) return null;
-    await convert(job.raw, job.partial);
-    await fs.rename(job.partial, job.output);
-    await fs.unlink(job.raw).catch(() => {});
-    result = { path: job.output };
-  } catch {
-    result = { path: job.raw, recovery: true };
-  } finally {
-    capture = null;
-    if (powerSaveBlocker.isStarted(job.power)) powerSaveBlocker.stop(job.power);
-    if (closing) win.close();
+async function begin() {
+  if (starting || capture || !currentChannel) throw new Error('Сначала открой канал Twitch');
+  starting = true;
+  const preview = player.webContents;
+  const wasMuted = preview.isAudioMuted();
+  let pointerLock;
+  async function restorePreview() {
+    if (pointerLock) await preview.removeInsertedCSS(pointerLock).catch(() => {});
+    if (!preview.isDestroyed()) preview.setAudioMuted(wasMuted);
   }
-  return result;
+  try {
+    preview.setAudioMuted(true);
+    pointerLock = await preview.insertCSS('iframe, video { pointer-events: none !important }');
+    await fs.mkdir(folder, { recursive: true });
+    const disk = await fs.statfs(folder);
+    if (disk.bavail * disk.bsize < 256 * 1024 * 1024) throw new Error('Для начала нужны 256 МБ свободного места');
+    if (!selfTest) await fs.access(streamlink).catch(() => { throw new Error('В сборке отсутствует Streamlink'); });
+    const stamp = new Date().toISOString().replaceAll(':', '-');
+    const output = path.join(folder, currentChannel + '_' + stamp + '.mp4');
+    const twitchArgs = ['-c', streamlinkEntry, '--no-config', '--loglevel', 'info', '--stdout',
+      '--ffmpeg-ffmpeg', ffmpeg, '--http-timeout', '15', '--stream-timeout', '30',
+      '--retry-open', '3'];
+    const args = selfTest
+      ? ['-nostdin', '-loglevel', 'error', '-stream_loop', '-1', '-re', '-i', path.join(__dirname, 'fixture.mp4'),
+        '-c', 'copy', '-f', 'mpegts', 'pipe:1']
+      : [...twitchArgs, '--twitch-supported-codecs', 'h264,h265,av1',
+        'https://www.twitch.tv/' + currentChannel, '1080p60,best'];
+    const playbackStream = !selfTest && playerPlaylist?.pathname.endsWith('/' + currentChannel + '.m3u8')
+      ? await findRecordingStream(preview.session, playerPlaylist).catch(() => null)
+      : null;
+    const power = powerSaveBlocker.start('prevent-app-suspension');
+    const record = (sourceArgs, sourceEnv, expectedQuality) => startRecording({
+      ffmpeg, source: selfTest ? ffmpeg : streamlink, sourceArgs, sourceEnv, output,
+      onProgress: (quality) => win.webContents.send('recording-started', expectedQuality || quality)
+    });
+    let activeJob = playbackStream
+      ? record([...twitchArgs, '--http-header', 'Referer=https://player.twitch.tv/',
+        '--http-header', 'Origin=https://player.twitch.tv', 'best'],
+      { ...process.env, TWITCH_RECORDER_PLAYLIST: playbackStream.url }, playbackStream.quality)
+      : record(args);
+    let stopRequested = false;
+    capture = {
+      stop() {
+        stopRequested = true;
+        activeJob.stop();
+      }
+    };
+    void activeJob.done.then(async (result) => {
+      if (playbackStream && result.error && !stopRequested) {
+        activeJob = record(args);
+        result = await activeJob.done;
+      }
+      await restorePreview();
+      capture = null;
+      powerSaveBlocker.stop(power);
+      if (closing) {
+        win.close();
+        return;
+      }
+      win.webContents.send('recording-finished', result);
+    });
+  } catch (error) {
+    await restorePreview();
+    throw error;
+  } finally {
+    starting = false;
+  }
 }
 
 app.whenReady().then(async () => {
-  await fs.mkdir(stateFolder, { recursive: true });
   if (!selfTest) playerServer = await servePlayer();
   try {
     const saved = JSON.parse(await fs.readFile(path.join(stateFolder, 'settings.json'), 'utf8'));
     if (typeof saved.folder === 'string' && path.isAbsolute(saved.folder)) folder = saved.folder;
   } catch {}
-  if (selfTest) {
-    folder = path.join(stateFolder, 'test-output');
-    await fs.mkdir(folder, { recursive: true });
-  }
+  if (selfTest) folder = path.join(__dirname, 'test-output');
   handle('settings', () => folder);
   handle('open-channel', async (value) => {
-    if (capture || pendingCapture) throw new Error('Сначала останови запись');
+    if (capture || starting) throw new Error('Сначала останови запись');
     const channel = parseChannel(value);
     playing = false;
+    playerPlaylist = undefined;
     player.setVisible(true);
     await player.webContents.loadURL(playerServer.base + '/' + channel);
     currentChannel = channel;
     return channel;
   });
   handle('folder', async () => {
-    if (capture || pendingCapture) return folder;
+    if (capture || starting) return folder;
     const result = await dialog.showOpenDialog(win, { defaultPath: folder, properties: ['openDirectory', 'createDirectory'] });
     if (!result.canceled) {
       const selected = await fs.realpath(result.filePaths[0]);
@@ -238,38 +256,24 @@ app.whenReady().then(async () => {
     const error = await shell.openPath(folder);
     if (error) throw new Error(error);
   });
-  handle('prepare', prepare);
-  handle('begin', async () => {
-    if (capture || pendingCapture || !currentChannel) throw new Error('Захват не готов');
-    const stamp = new Date().toISOString().replaceAll(':', '-');
-    const base = path.join(folder, currentChannel + '_' + stamp);
-    const raw = base + '.recording.webm';
-    const file = await fs.open(raw, 'wx');
-    capture = { raw, file, bytes: 0, writes: 0, output: base + '.mp4', partial: base + '.partial.mp4',
-      power: powerSaveBlocker.start('prevent-app-suspension') };
-  });
-  handle('append', async (data) => {
-    if (!capture || !(data instanceof Uint8Array) || data.byteLength > 32 * 1024 * 1024) {
-      throw new Error('Не удалось записать очередной фрагмент');
-    }
-    capture.writes += 1;
-    if (capture.writes % 10 === 0) {
-      const disk = await fs.statfs(folder);
-      if (disk.bavail * disk.bsize < 96 * 1024 * 1024) throw new Error('На диске заканчивается место');
-    }
-    await capture.file.writeFile(data);
-    capture.bytes += data.byteLength;
-  });
-  handle('finish', stop);
-  handle('abort', async () => {
-    pendingCapture = false;
-    if (capture) return stop();
-  });
-  handle('test-minimize', () => {
-    if (selfTest) win.minimize();
+  handle('begin', begin);
+  handle('finish', () => capture?.stop());
+  handle('test-minimize', async () => {
+    if (!selfTest) return;
+    const previewLocked = player.getVisible() && player.webContents.isAudioMuted() && await player.webContents.executeJavaScript(
+      `performance.timeOrigin === ${testPreviewStart} &&
+       !document.querySelector('video').paused &&
+       document.elementFromPoint(10, 10)?.tagName !== 'VIDEO'`);
+    win.minimize();
+    return previewLocked;
   });
   handle('test-result', async (result) => {
     if (!selfTest) return;
+    if (result.path && !(player.getVisible() && !player.webContents.isAudioMuted() && await player.webContents.executeJavaScript(
+      `performance.timeOrigin === ${testPreviewStart} &&
+       document.elementFromPoint(10, 10)?.tagName === 'VIDEO'`))) {
+      result = { error: 'Плеер не восстановился после записи' };
+    }
     await fs.writeFile(path.join(folder, 'result.json'), JSON.stringify(result));
     app.exit(result.path && !result.recovery ? 0 : 1);
   });

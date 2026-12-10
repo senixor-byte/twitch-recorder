@@ -1,36 +1,40 @@
 # Twitch Recorder
 
-Рекордер Twitch для Windows 10 и 11 (x64). Открой эфир по нику или ссылке и нажми **Запись**. Пока идёт захват, звук эфира пишется в файл, а колонки молчат. Папку для записи можно выбрать в приложении. По умолчанию это «Видео\Twitch Recorder».
+Рекордер Twitch для Windows 10 и 11 (x64). Введи ник или ссылку Twitch, нажми «Открыть», затем «Запись». Папка по умолчанию — «Видео\Записи Twitch». Её можно поменять кнопкой «Папка».
 
-## Установка через PowerShell
+## Установка
+
+Скачай [установщик для Windows x64](https://github.com/senixor-byte/twitch-recorder/releases/download/v1.0.8/Twitch-Recorder-Setup-x64.exe) или вставь весь блок в PowerShell. Установка идёт для текущего пользователя.
 
 ~~~powershell
-$release = 'https://github.com/senixor-byte/twitch-recorder/releases/latest/download'
-$install = Join-Path $env:LOCALAPPDATA 'Programs\Twitch Recorder'
-$zip = Join-Path $env:TEMP 'Twitch-Recorder-win-x64.zip'
-$hashFile = "$zip.sha256"
-Invoke-WebRequest "$release/Twitch-Recorder-win-x64.zip" -OutFile $zip -ErrorAction Stop
-Invoke-WebRequest "$release/Twitch-Recorder-win-x64.zip.sha256" -OutFile $hashFile -ErrorAction Stop
-if ((Get-FileHash $zip -Algorithm SHA256).Hash -ne (Get-Content $hashFile -Raw).Trim()) {
-    throw 'Контрольная сумма архива не совпала.'
+$release = 'https://github.com/senixor-byte/twitch-recorder/releases/download/v1.0.8'
+$name = 'Twitch-Recorder-Setup-x64.exe'
+$setup = Join-Path ([IO.Path]::GetTempPath()) ([guid]::NewGuid().ToString() + '.exe')
+try {
+    Invoke-WebRequest -UseBasicParsing "$release/$name" -OutFile $setup -ErrorAction Stop
+    $sha256 = (Invoke-WebRequest -UseBasicParsing "$release/$name.sha256" -ErrorAction Stop).Content.Trim()
+    if ((Get-FileHash -LiteralPath $setup -Algorithm SHA256).Hash -ne $sha256) {
+        throw 'SHA-256 не совпадает. Установка отменена.'
+    }
+    $process = Start-Process -FilePath $setup -ArgumentList '/S' -Wait -PassThru -ErrorAction Stop
+    if ($process.ExitCode -ne 0) { throw "Ошибка установки: $($process.ExitCode)" }
+} finally {
+    Remove-Item -LiteralPath $setup -Force -ErrorAction SilentlyContinue
 }
-Expand-Archive -LiteralPath $zip -DestinationPath $install -Force -ErrorAction Stop
-Start-Process -FilePath (Join-Path $install 'Twitch Recorder.exe')
 ~~~
 
-Для MP4 установи FFmpeg и перезапусти рекордер. Если FFmpeg недоступен, приложение сохранит исходный WebM со звуком.
+После установки открой **Twitch Recorder** из меню «Пуск». FFmpeg и Streamlink уже входят в комплект.
 
-~~~powershell
-winget install --id Gyan.FFmpeg --exact
-~~~
+Рекордер предпочитает 1080p60 и проверяет варианты из плеера Twitch. Если этот путь недоступен, он открывает эфир напрямую через Streamlink и берёт лучшее доступное качество с приоритетом 1080p60. Выбранный вариант видно рядом с форматом MP4. Размер окна не влияет на запись. FFmpeg копирует видео и звук без перекодирования. Во время записи превью играет без звука и не реагирует на мышь. После остановки управление и прежнее состояние звука возвращаются.
 
-Лёгкий режим ограничивает захват 720p и 30 кадрами в секунду. Галочку можно снять перед записью. Размер записанного кадра зависит от размера плеера.
+После аварийного завершения рядом с записями может остаться промежуточный файл .recording.mp4. Сохрани его, если хочешь восстановить доступные фрагменты.
 
-## Сборка из исходников
+## Сборка
 
 ~~~powershell
 npm ci
+./scripts/fetch-dependencies.ps1
 npm run build:win
 ~~~
 
-Исполняемый файл находится в папке «release\win-unpacked». Для запуска нужны соседние файлы из этой папки.
+Установщик появится в папке `release`. Скрипт проверяет контрольные суммы архивов [Streamlink 8.6.3](https://github.com/streamlink/windows-builds/releases/tag/8.6.3-1) и [FFmpeg 7.1 Essentials](https://github.com/GyanD/codexffmpeg/releases/tag/7.1). Лицензия FFmpeg поставляется в папке `resources/ffmpeg-notices`. [Исходники FFmpeg 7.1](https://ffmpeg.org/releases/ffmpeg-7.1.tar.xz).
