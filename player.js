@@ -37,7 +37,7 @@ function servePlayer() {
     }
     response.writeHead(200, headers).end(
       '<!doctype html><html lang="ru"><meta charset="utf-8"><title>Twitch</title>' +
-      '<style>html,body,#twitch{margin:0;width:100%;height:100%;background:#000}iframe{display:block;width:100%;height:100%;border:0}</style>' +
+      '<style>html,body,#twitch{margin:0;width:100%;height:100%;background:#000}iframe{display:block;width:100%;height:100%;border:0}.recording iframe{pointer-events:none}</style>' +
       '<script defer src="https://player.twitch.tv/js/embed/v1.js"></script><script defer src="/bridge.js"></script>' +
       '<main id="twitch" data-channel="' + channel + '"></main></html>'
     );

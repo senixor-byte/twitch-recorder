@@ -2,12 +2,14 @@
 
 Рекордер Twitch для Windows 10 и 11 (x64). Введи ник или ссылку Twitch, нажми «Открыть», затем «Запись». Папка по умолчанию — «Видео\Записи Twitch». Её можно поменять кнопкой «Папка».
 
+Чтобы записывать несколько эфиров, запусти запись первого канала, затем открой следующий канал и нажми «Запись» снова. Вкладки переключают превью. Красная точка отмечает каналы с активной записью. «Стоп» завершает только выбранный канал. У каждого эфира свой MP4.
+
 ## Установка
 
-Скачай [установщик для Windows x64](https://github.com/senixor-byte/twitch-recorder/releases/download/v1.0.9/Twitch-Recorder-Setup-x64.exe) или вставь весь блок в PowerShell. Установка идёт для текущего пользователя.
+Скачай [установщик для Windows x64](https://github.com/senixor-byte/twitch-recorder/releases/download/v1.1.0/Twitch-Recorder-Setup-x64.exe) или вставь весь блок в PowerShell. Установка идёт для текущего пользователя.
 
 ~~~powershell
-$release = 'https://github.com/senixor-byte/twitch-recorder/releases/download/v1.0.9'
+$release = 'https://github.com/senixor-byte/twitch-recorder/releases/download/v1.1.0'
 $name = 'Twitch-Recorder-Setup-x64.exe'
 $setup = Join-Path ([IO.Path]::GetTempPath()) ([guid]::NewGuid().ToString() + '.exe')
 try {
