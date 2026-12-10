@@ -1,4 +1,4 @@
-const { app, BrowserWindow, WebContentsView, ipcMain, shell, dialog, powerSaveBlocker } = require('electron');
+const { app, BrowserWindow, WebContentsView, ipcMain, shell, dialog, powerSaveBlocker, session } = require('electron');
 const fs = require('node:fs/promises');
 const path = require('node:path');
 const { pathToFileURL } = require('node:url');
@@ -22,17 +22,16 @@ app.setPath('sessionData', path.join(stateFolder, 'session'));
 
 let win;
 let playerServer;
-let player;
-let currentChannel;
-let previewLoading = false;
-const channels = new Set();
+let twitchSession;
+let currentChannel = null;
+const players = new Map();
 const captures = new Map();
 const playlists = new Map();
 let closeDialog = false;
 let closing = false;
 let folder = defaultFolder;
 
-function updatePlayback(state) {
+function updatePlayback(channel, state) {
   const notices = {
     online: 'Канал в эфире · подключаю плеер…',
     ready: 'Плеер Twitch открыт · жду видео…',
@@ -42,8 +41,8 @@ function updatePlayback(state) {
     blocked: 'Twitch ждёт нажатия Play в самом плеере',
     'sdk-unavailable': 'Плеер Twitch не подключился. Проверь сеть и снова нажми «Открыть».'
   };
-  if (currentChannel && notices[state] && !captures.has(currentChannel)) {
-    win.webContents.send('status', currentChannel, notices[state]);
+  if (players.has(channel) && notices[state] && !captures.has(channel)) {
+    win.webContents.send('status', channel, notices[state]);
   }
 }
 
@@ -51,40 +50,80 @@ const options = { contextIsolation: true, sandbox: true, nodeIntegration: false,
 
 function layout() {
   const [width, height] = win.getContentSize();
-  player.setBounds({ x: 16, y: 128, width: width - 32, height: height - 229 });
+  for (const player of players.values()) {
+    player.setBounds({ x: 16, y: 128, width: width - 32, height: height - 229 });
+  }
 }
 
-function syncPreview() {
+function syncPreview(channel) {
+  const player = players.get(channel);
+  if (!player) return;
   const contents = player.webContents;
-  const locked = captures.has(currentChannel);
-  contents.setAudioMuted(locked);
-  if (!previewLoading) {
+  const selected = channel === currentChannel;
+  const locked = captures.has(channel);
+  player.setVisible(selected);
+  contents.setAudioMuted(!selected || locked);
+  if (!contents.isLoadingMainFrame()) {
     return contents.executeJavaScript(
       `document.documentElement.classList.toggle('recording', ${locked})`
     ).catch(() => {});
   }
 }
 
-async function openChannel(value) {
-  if (closing || previewLoading) throw new Error('Плеер ещё переключается');
-  const channel = parseChannel(value);
-  channels.add(channel);
-  if (currentChannel === channel && player.getVisible()) return channel;
+function selectChannel(channel) {
+  const previous = currentChannel;
   currentChannel = channel;
-  previewLoading = true;
-  player.setVisible(false);
-  syncPreview();
-  try {
-    const url = selfTest ? playerFixture + '?' + channel : playerServer.base + '/' + channel;
-    await player.webContents.loadURL(url);
-  } catch {
-    updatePlayback('sdk-unavailable');
-  } finally {
-    previewLoading = false;
-    await syncPreview();
-    player.setVisible(true);
+  if (previous !== channel) syncPreview(previous);
+  return syncPreview(channel);
+}
+
+async function openChannel(value) {
+  if (closing) throw new Error('Рекордер закрывается');
+  const channel = parseChannel(value);
+  if (players.has(channel)) {
+    await selectChannel(channel);
+    return channel;
   }
+
+  const player = new WebContentsView({
+    webPreferences: {
+      ...options, backgroundThrottling: true, session: twitchSession,
+      autoplayPolicy: 'no-user-gesture-required'
+    }
+  });
+  const contents = player.webContents;
+  player.setBackgroundColor('#191c27');
+  players.set(channel, player);
+  win.contentView.addChildView(player);
+  layout();
+
+  contents.setWindowOpenHandler(() => ({ action: 'deny' }));
+  contents.on('will-navigate', (event, url) => { if (!allowTwitch(url)) event.preventDefault(); });
+  contents.on('did-stop-loading', () => syncPreview(channel));
+  contents.on('console-message', (details) => {
+    if (details.frame !== contents.mainFrame || details.sourceId !== playerServer?.base + '/bridge.js') return;
+    const match = /^twitch-recorder:state:([a-z-]+)$/.exec(details.message);
+    if (match) updatePlayback(channel, match[1]);
+  });
+  const url = selfTest ? playerFixture + '?' + channel : playerServer.base + '/' + channel;
+  const loading = contents.loadURL(url).catch(() => updatePlayback(channel, 'sdk-unavailable'));
+  selectChannel(channel);
+  if (selfTest) await loading;
   return channel;
+}
+
+async function closeChannel(channel) {
+  if (captures.has(channel)) throw new Error('Сначала останови запись этого канала');
+  const player = players.get(channel);
+  if (!player) return currentChannel;
+  const names = [...players.keys()];
+  const index = names.indexOf(channel);
+  players.delete(channel);
+  playlists.delete(channel);
+  win.contentView.removeChildView(player);
+  player.webContents.close();
+  if (currentChannel === channel) await selectChannel(names[index + 1] ?? names[index - 1] ?? null);
+  return currentChannel;
 }
 
 function allowTwitch(url) {
@@ -120,35 +159,25 @@ async function makeWindow() {
     webPreferences: { ...options, preload: path.join(__dirname, 'preload.js') }
   });
   win.removeMenu();
-  player = new WebContentsView({ webPreferences: { ...options, partition: 'persist:twitch-player', autoplayPolicy: 'no-user-gesture-required' } });
-  player.setBackgroundColor('#191c27');
-  win.contentView.addChildView(player);
-  player.setVisible(false);
-  layout();
   win.on('resize', layout);
   win.on('close', (event) => {
     if (!captures.size) return;
     event.preventDefault();
     if (!closing && !closeDialog) void consentToClose();
   });
-  win.on('closed', () => { if (!player.webContents.isDestroyed()) player.webContents.close(); });
+  win.on('closed', () => {
+    for (const player of players.values()) {
+      if (!player.webContents.isDestroyed()) player.webContents.close();
+    }
+  });
 
-  player.webContents.session.setPermissionRequestHandler((_contents, _permission, callback) => callback(false));
-  player.webContents.session.webRequest.onCompleted({ urls: ['https://usher.ttvnw.net/*'] }, (details) => {
-    if (details.webContentsId !== player.webContents.id || details.statusCode !== 200) return;
+  twitchSession = session.fromPartition('persist:twitch-player');
+  twitchSession.setPermissionRequestHandler((_contents, _permission, callback) => callback(false));
+  twitchSession.webRequest.onCompleted({ urls: ['https://usher.ttvnw.net/*'] }, (details) => {
+    if (details.statusCode !== 200) return;
     const url = new URL(details.url);
     const match = /^\/api\/(?:v2\/)?channel\/hls\/([a-z0-9_]+)\.m3u8$/.exec(url.pathname);
-    if (match && channels.has(match[1])) playlists.set(match[1], url);
-  });
-  player.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
-  player.webContents.on('will-navigate', (event, url) => { if (!allowTwitch(url)) event.preventDefault(); });
-  player.webContents.on('did-fail-load', (_event, code, _error, _url, isMain) => {
-    if (isMain && code !== -3) updatePlayback('sdk-unavailable');
-  });
-  player.webContents.on('console-message', (details) => {
-    if (details.frame !== player.webContents.mainFrame || details.sourceId !== playerServer?.base + '/bridge.js') return;
-    const match = /^twitch-recorder:state:([a-z-]+)$/.exec(details.message);
-    if (match) updatePlayback(match[1]);
+    if (match && players.get(match[1])?.webContents.id === details.webContentsId) playlists.set(match[1], url);
   });
   win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
   win.webContents.on('will-navigate', (event) => event.preventDefault());
@@ -168,7 +197,7 @@ function handle(name, fn) {
 }
 
 function begin(channel) {
-  if (closing || !channels.has(channel)) throw new Error('Сначала открой канал Twitch');
+  if (closing || !players.has(channel)) throw new Error('Сначала открой канал Twitch');
   if (captures.has(channel)) throw new Error('Этот канал уже записывается');
   const capture = {
     stopping: false,
@@ -179,7 +208,7 @@ function begin(channel) {
     }
   };
   captures.set(channel, capture);
-  if (channel === currentChannel) syncPreview();
+  syncPreview(channel);
   void recordChannel(channel, capture, folder);
 }
 
@@ -204,7 +233,7 @@ async function recordChannel(channel, capture, outputFolder) {
         'https://www.twitch.tv/' + channel, '1080p60,best'];
     const playlist = playlists.get(channel);
     const playbackStream = playlist && !capture.stopping
-      ? await findRecordingStream(player.webContents.session, playlist).catch(() => null)
+      ? await findRecordingStream(twitchSession, playlist).catch(() => null)
       : null;
     if (capture.stopping) {
       result = stopped;
@@ -229,7 +258,7 @@ async function recordChannel(channel, capture, outputFolder) {
   } finally {
     captures.delete(channel);
     if (power !== undefined) powerSaveBlocker.stop(power);
-    if (channel === currentChannel) syncPreview();
+    syncPreview(channel);
     win.webContents.send('recording-finished', channel, result);
     if (closing && !captures.size) win.close();
   }
@@ -244,6 +273,8 @@ app.whenReady().then(async () => {
   if (selfTest) folder = path.join(__dirname, 'test-output');
   handle('settings', () => folder);
   handle('open-channel', openChannel);
+  handle('new-tab', () => selectChannel(null));
+  handle('close-channel', closeChannel);
   handle('folder', async () => {
     if (captures.size || closing) return folder;
     const result = await dialog.showOpenDialog(win, { defaultPath: folder, properties: ['openDirectory', 'createDirectory'] });
@@ -261,11 +292,12 @@ app.whenReady().then(async () => {
   });
   handle('begin', begin);
   handle('finish', (channel) => captures.get(channel)?.stop());
-  handle('test-preview', async (channel, locked) => {
-    if (!selfTest || currentChannel !== channel || !player.getVisible()) return false;
-    const classApplied = await player.webContents.executeJavaScript(
-      "document.documentElement.classList.contains('recording')");
-    return player.webContents.isAudioMuted() === locked && classApplied === locked;
+  handle('test-preview', async (channel) => {
+    const player = players.get(channel);
+    if (!selfTest || !player) return null;
+    const state = await player.webContents.executeJavaScript(
+      "({ startedAt: performance.timeOrigin, locked: document.documentElement.classList.contains('recording') })");
+    return { ...state, muted: player.webContents.isAudioMuted(), visible: player.getVisible() };
   });
   handle('test-result', async (result) => {
     if (!selfTest) return;
