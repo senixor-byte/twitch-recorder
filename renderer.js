@@ -159,6 +159,13 @@ function finish(channel, result) {
   redraw();
 }
 
+api.onRecordingPreroll((name) => {
+  const channel = channels.get(name);
+  if (channel?.state !== 'starting') return;
+  channel.status = 'Ждём окончания рекламы…';
+  redraw();
+});
+
 api.onRecordingStarted((name, quality) => {
   const channel = getChannel(name);
   if (channel.state !== 'starting') return;

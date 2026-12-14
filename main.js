@@ -14,7 +14,23 @@ const ffmpeg = app.isPackaged
   : path.join(__dirname, 'ffmpeg.exe');
 const streamlink = path.join(app.isPackaged ? process.resourcesPath : __dirname,
   'streamlink', 'runtime', 'Python', 'python.exe');
-const streamlinkEntry = "import os, pathlib, runpy, sys; sys.path.insert(0, str(pathlib.Path(sys.executable).parents[1] / 'pkgs')); url = os.environ.pop('TWITCH_RECORDER_PLAYLIST', None); sys.argv.insert(-1, 'hls://' + url) if url else None; runpy.run_module('streamlink', run_name='__main__')";
+const streamlinkPath = "import pathlib, sys; sys.path.insert(0, str(pathlib.Path(sys.executable).parents[1] / 'pkgs'))";
+const streamlinkEntry = streamlinkPath + "; import runpy; runpy.run_module('streamlink', run_name='__main__')";
+const twitchPlaylistEntry = streamlinkPath + `
+import os, shutil
+from streamlink import Streamlink
+from streamlink.logger import basicConfig
+from streamlink.plugins.twitch import TwitchHLSStream
+
+basicConfig(level='info', stream=sys.stderr)
+session = Streamlink()
+session.set_option('http-timeout', 15)
+session.set_option('stream-timeout', 120)
+session.http.headers.update({'Referer': 'https://player.twitch.tv/', 'Origin': 'https://player.twitch.tv'})
+url = os.environ.pop('TWITCH_RECORDER_PLAYLIST')
+with TwitchHLSStream(session, url).open() as stream:
+    shutil.copyfileobj(stream, sys.stdout.buffer, length=8192)
+`;
 const controlFile = path.join(__dirname, 'index.html');
 const playerFixture = pathToFileURL(path.join(__dirname, 'fixture.html')).href;
 app.setPath('userData', stateFolder);
@@ -224,7 +240,7 @@ async function recordChannel(channel, capture, outputFolder) {
     const stamp = new Date().toISOString().replaceAll(':', '-');
     const output = path.join(outputFolder, channel + '_' + stamp + '.mp4');
     const twitchArgs = ['-c', streamlinkEntry, '--no-config', '--loglevel', 'info', '--stdout',
-      '--ffmpeg-ffmpeg', ffmpeg, '--http-timeout', '15', '--stream-timeout', '30',
+      '--ffmpeg-ffmpeg', ffmpeg, '--http-timeout', '15', '--stream-timeout', '120',
       '--retry-open', '3'];
     const args = selfTest
       ? ['-nostdin', '-loglevel', 'error', '-stream_loop', '-1', '-re', '-i', path.join(__dirname, 'fixture.mp4'),
@@ -243,14 +259,14 @@ async function recordChannel(channel, capture, outputFolder) {
     const record = (sourceArgs, sourceEnv, expectedQuality) => {
       capture.job = startRecording({
         ffmpeg, source: selfTest ? ffmpeg : streamlink, sourceArgs, sourceEnv, output,
-        onProgress: (quality) => win.webContents.send('recording-started', channel, expectedQuality || quality)
+        onProgress: (quality) => win.webContents.send('recording-started', channel, expectedQuality || quality),
+        onPreroll: () => win.webContents.send('recording-preroll', channel)
       });
       return capture.job.done;
     };
     result = playbackStream
-      ? await record([...twitchArgs, '--http-header', 'Referer=https://player.twitch.tv/',
-        '--http-header', 'Origin=https://player.twitch.tv', 'best'],
-      { ...process.env, TWITCH_RECORDER_PLAYLIST: playbackStream.url }, playbackStream.quality)
+      ? await record(['-c', twitchPlaylistEntry],
+        { ...process.env, TWITCH_RECORDER_PLAYLIST: playbackStream.url }, playbackStream.quality)
       : await record(args);
     if (playbackStream && result.error && !capture.stopping) result = await record(args);
   } catch (error) {

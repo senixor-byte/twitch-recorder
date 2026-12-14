@@ -8,10 +8,10 @@
 
 ## Установка
 
-Скачай [установщик для Windows x64](https://github.com/senixor-byte/twitch-recorder/releases/download/v1.1.1/Twitch-Recorder-Setup-x64.exe) или вставь весь блок в PowerShell. Установка идёт для текущего пользователя.
+Скачай [установщик для Windows x64](https://github.com/senixor-byte/twitch-recorder/releases/download/v1.1.2/Twitch-Recorder-Setup-x64.exe) или вставь весь блок в PowerShell. Установка идёт для текущего пользователя.
 
 ~~~powershell
-$release = 'https://github.com/senixor-byte/twitch-recorder/releases/download/v1.1.1'
+$release = 'https://github.com/senixor-byte/twitch-recorder/releases/download/v1.1.2'
 $name = 'Twitch-Recorder-Setup-x64.exe'
 $setup = Join-Path ([IO.Path]::GetTempPath()) ([guid]::NewGuid().ToString() + '.exe')
 try {
@@ -32,7 +32,7 @@ try {
 
 Рекордер предпочитает 1080p60 и проверяет варианты из плеера Twitch. Если этот путь недоступен, он открывает эфир напрямую через Streamlink и берёт лучшее доступное качество с приоритетом 1080p60. Выбранный вариант видно рядом с форматом MP4. Размер окна не влияет на запись. FFmpeg копирует видео и звук без перекодирования. Во время записи превью играет без звука и не реагирует на мышь. После остановки управление и прежнее состояние звука возвращаются.
 
-После аварийного завершения рядом с записями может остаться промежуточный файл .recording.mp4. Сохрани его, если хочешь восстановить доступные фрагменты.
+Если Twitch пометил стартовые сегменты как рекламу, рекордер дожидается видео эфира перед записью. После аварийного завершения рядом с записями может остаться промежуточный файл .recording.mp4. Сохрани его, если хочешь восстановить доступные фрагменты.
 
 ## Сборка
 

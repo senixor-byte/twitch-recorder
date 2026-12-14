@@ -1,7 +1,7 @@
 const { spawn } = require('node:child_process');
 const fs = require('node:fs/promises');
 
-function startRecording({ ffmpeg, source, sourceArgs, sourceEnv, output, onProgress }) {
+function startRecording({ ffmpeg, source, sourceArgs, sourceEnv, output, onProgress, onPreroll }) {
   const partial = output.replace(/\.mp4$/, '.recording.mp4');
   const input = spawn(source, sourceArgs, { env: sourceEnv, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
   const muxer = spawn(ffmpeg, [
@@ -19,7 +19,13 @@ function startRecording({ ffmpeg, source, sourceArgs, sourceEnv, output, onProgr
   let sourceError = '';
   let muxerError = '';
   let progressBuffer = '';
-  input.stderr.on('data', (data) => { sourceError = (sourceError + data).slice(-2000); });
+  input.stderr.on('data', (data) => {
+    sourceError = (sourceError + data).slice(-2000);
+    if (!started && onPreroll && sourceError.includes('Waiting for pre-roll ads to finish')) {
+      onPreroll();
+      onPreroll = undefined;
+    }
+  });
   input.on('error', (error) => { sourceError = error.message; });
   muxer.stderr.on('data', (data) => { muxerError = (muxerError + data).slice(-2000); });
   muxer.on('error', (error) => { muxerError = error.message; });
